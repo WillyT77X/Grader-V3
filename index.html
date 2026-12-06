@@ -743,6 +743,54 @@
     display: none;
   }
 
+  /* ── My Reports modal ── */
+  .reports-modal-overlay {
+    display: none; position: fixed; inset: 0; z-index: 2000;
+    background: rgba(15,23,42,.55);
+    align-items: flex-start; justify-content: center;
+    padding: 48px 16px;
+    overflow-y: auto;
+  }
+  .reports-modal-overlay.open { display: flex; }
+  .reports-modal {
+    background: var(--surface); border-radius: var(--radius);
+    width: 100%; max-width: 720px;
+    box-shadow: var(--shadow-md);
+    max-height: calc(100vh - 96px);
+    display: flex; flex-direction: column;
+  }
+  .reports-modal-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 16px 20px; border-bottom: 1px solid var(--line);
+  }
+  .reports-modal-head h2 { margin: 0; font-size: 16px; }
+  .reports-modal-close {
+    border: none; background: none; cursor: pointer; font-size: 16px;
+    color: var(--muted); padding: 4px 8px;
+  }
+  .reports-modal-close:hover { color: var(--ink); }
+  .reports-modal-body { padding: 10px 14px; overflow-y: auto; }
+  .reports-empty { padding: 24px; text-align: center; color: var(--muted); font-size: 13px; }
+  .report-row {
+    display: flex; align-items: center; gap: 12px;
+    padding: 12px 10px; border-bottom: 1px solid var(--line);
+  }
+  .report-row:last-child { border-bottom: none; }
+  .report-row-main { flex: 1; min-width: 0; }
+  .report-row-title { font-size: 14px; font-weight: 700; color: var(--ink); }
+  .report-row-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .report-row-actions { display: flex; gap: 6px; flex-shrink: 0; }
+  .report-row-actions .btn { padding: 6px 10px; font-size: 12px; }
+
+  .copy-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    margin-top: 8px; margin-left: 6px;
+    border: 1px solid var(--line); background: var(--surface); color: var(--muted);
+    cursor: pointer; font: inherit; font-size: 12px; font-weight: 600;
+    padding: 5px 10px; border-radius: 6px;
+  }
+  .copy-btn:hover { border-color: var(--accent); color: var(--accent); }
+
   /* ── Watermark ── */
   .watermark {
     text-align: center;
@@ -774,6 +822,18 @@
 </div>
 <button class="logout-btn" id="logoutBtn">Sign out</button>
 
+<div class="reports-modal-overlay" id="reportsModalOverlay">
+  <div class="reports-modal">
+    <div class="reports-modal-head">
+      <h2>My Reports</h2>
+      <button class="reports-modal-close" id="reportsModalClose" aria-label="Close">✕</button>
+    </div>
+    <div class="reports-modal-body" id="reportsModalBody">
+      <div class="reports-empty">Loading…</div>
+    </div>
+  </div>
+</div>
+
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 (function() {
@@ -782,6 +842,7 @@
 
   const { createClient } = supabase;
   const sb = createClient(SUPABASE_URL, SUPABASE_ANON);
+  window.sb = sb; // expose so the app script below (AI drafting + cloud Save Report) can use the same client
 
   const lock      = document.getElementById('lockScreen');
   const inp       = document.getElementById('lockInput');
@@ -955,8 +1016,10 @@
   <!-- Toolbar -->
   <div class="toolbar">
     <button class="btn" id="compactBtn">Compact View</button>
-    <button class="btn" id="saveBtn">💾 Save</button>
-    <button class="btn" id="loadBtn">📂 Load</button>
+    <button class="btn" id="saveBtn">💾 Save (device)</button>
+    <button class="btn" id="loadBtn">📂 Load (device)</button>
+    <button class="btn primary" id="cloudSaveBtn">☁️ Save Report</button>
+    <button class="btn" id="myReportsBtn">📁 My Reports</button>
     <button class="btn danger" id="clearBtn">Clear All</button>
     <span class="spacer"></span>
     <span class="badge" id="badgeAvg">Avg: <b>—</b></span>
@@ -1003,6 +1066,7 @@
         <div class="overall-comment-label">Overall session comment / recommendation</div>
         <textarea class="overall-comment" id="overallComment" placeholder="Overall notes for this session…"></textarea>
         <button class="draft-btn" type="button" id="draftOverallBtn">✍️ Draft Overall Comment</button>
+        <button class="copy-btn" type="button" id="copyOverallBtn" title="Copy to clipboard">📋 Copy</button>
       </div>
     </div>
   </div>
@@ -1251,6 +1315,7 @@ const ELP_COMMENT_BANK = {
 
 const $ = s => document.querySelector(s);
 const el = (tag, props = {}) => Object.assign(document.createElement(tag), props);
+const sb = window.sb; // Supabase client created in the auth script above — used for AI drafting and cloud Save Report
 
 // ── CBTA Level 2 (trial): OBs are evidence markers, not individual grades.
 // Suggested competency grade = lowest of three dimensions — How Many (breadth),
@@ -1293,6 +1358,45 @@ function evidenceAvg(cs) {
     return null;
   }).filter(v => v != null);
   return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+}
+
+// Calls the Supabase Edge Function that drafts a comment using Claude,
+// written in Roger's own style. Returns null (never throws) on any
+// failure, so callers can fall back to the local template bank.
+async function callAIDraft(payload) {
+  try {
+    const { data, error } = await sb.functions.invoke('draft-comment', { body: payload });
+    if (error) { console.warn('AI draft failed, falling back to template:', error); return null; }
+    const text = data && data.comment ? String(data.comment).trim() : '';
+    return text || null;
+  } catch (e) {
+    console.warn('AI draft failed, falling back to template:', e);
+    return null;
+  }
+}
+
+// Copies text to the clipboard and gives a quick "Copied" flash on the
+// button that triggered it, so there's visible confirmation it worked.
+async function copyTextToClipboard(text, btn) {
+  if (!text) { alert('Nothing to copy yet.'); return; }
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (e) {
+    // Fallback for contexts where the Clipboard API is blocked
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch (e2) { alert('Could not copy — select the text manually.'); }
+    document.body.removeChild(ta);
+  }
+  if (btn) {
+    const prev = btn.textContent;
+    btn.textContent = '✓ Copied';
+    setTimeout(() => { btn.textContent = prev; }, 1200);
+  }
 }
 
 const OUTCOME_LABELS = { 5:'HE', 4:'E', 3:'ME', 2:'LTE', 1:'DTE' };
@@ -1414,7 +1518,12 @@ const state = {
   expandedComp: { 1: null, 2: null }, // which competency's OBs are open, per trainee tab
   // ELP assessor credentials — shared across both trainees, since it's the
   // same trainer/examiner conducting the ELP check for the whole session.
-  elpTrainer: { name: '', staffNo: '', rank: '', certNo: '' }
+  elpTrainer: { name: '', staffNo: '', rank: '', certNo: '' },
+  // id of the cloud-saved report currently loaded (if any) — set when a report
+  // is loaded from "My Reports", or right after the first cloud save of a new
+  // session. While set, "☁️ Save Report" updates that same row instead of
+  // inserting a new one. Cleared on Clear All so the next save starts fresh.
+  currentReportId: null
 };
 
 // Every read/write of grading data goes through current() so the exact same
@@ -1504,11 +1613,25 @@ document.querySelectorAll('.trainee-tab').forEach(btn => {
 
 /* Overall session comment — live-bound, no need to wait for Save */
 $('#overallComment').addEventListener('input', e => { current().overall.comment = e.target.value; });
-$('#draftOverallBtn').addEventListener('click', () => {
+$('#draftOverallBtn').addEventListener('click', async () => {
+  const btn = $('#draftOverallBtn');
+  btn.disabled = true;
+  const prevLabel = btn.textContent;
+  btn.textContent = 'Drafting…';
   const ov = current().overall;
-  ov.comment = draftOverallComment(ov);
+  const comps = current().comps;
+  const aiText = await callAIDraft({
+    kind: 'overall',
+    overallGrade: ov.grade,
+    overallAvg: ov.avg,
+    competencies: COMP.map(c => ({ title: c.title, grade: comps[c.key]?.grade ?? null }))
+  });
+  ov.comment = aiText || draftOverallComment(ov);
   $('#overallComment').value = ov.comment;
+  btn.disabled = false;
+  btn.textContent = prevLabel;
 });
+$('#copyOverallBtn').addEventListener('click', () => copyTextToClipboard($('#overallComment').value, $('#copyOverallBtn')));
 
 /* ═══════════════════════════════════════
    RENDER
@@ -1681,11 +1804,29 @@ function render() {
     const cmtArea  = el('textarea', { className: 'comp-comment', placeholder: 'Overall notes for this competency…', value: cs.comment || '' });
     cmtArea.addEventListener('input', e => { cs.comment = e.target.value; });
     const draftBtn = el('button', { className: 'draft-btn', type: 'button', textContent: '✍️ Draft Comment' });
-    draftBtn.addEventListener('click', () => {
-      cs.comment = draftCompComment(c, cs, compIdx);
+    draftBtn.addEventListener('click', async () => {
+      draftBtn.disabled = true;
+      const prevLabel = draftBtn.textContent;
+      draftBtn.textContent = 'Drafting…';
+      const dims = dimensionsForComp(cs);
+      const aiText = await callAIDraft({
+        kind: 'comp',
+        competencyTitle: c.title,
+        grade: cs.grade,
+        dims,
+        avg: evidenceAvg(cs),
+        los: cs.los,
+        rootCause: cs.rootCause,
+        obs: cs.obs.map((o, i) => ({ text: c.obs[i]?.text || '', grade: o.grade, outcome: o.outcome }))
+      });
+      cs.comment = aiText || draftCompComment(c, cs, compIdx);
       cmtArea.value = cs.comment;
+      draftBtn.disabled = false;
+      draftBtn.textContent = prevLabel;
     });
-    cmtWrap.append(cmtLabel, cmtArea, draftBtn);
+    const copyBtn = el('button', { className: 'copy-btn', type: 'button', textContent: '📋 Copy', title: 'Copy to clipboard' });
+    copyBtn.addEventListener('click', () => copyTextToClipboard(cmtArea.value, copyBtn));
+    cmtWrap.append(cmtLabel, cmtArea, draftBtn, copyBtn);
 
     const meta = el('div', { className: 'comp-meta' });
 
@@ -2264,13 +2405,18 @@ $('#printBtn').addEventListener('click', () => window.print());
 $('#clearBtn').addEventListener('click', () => {
   if (!confirm('Clear all grading entries for both trainees? This cannot be undone.')) return;
   initState();
+  state.currentReportId = null;
   syncTraineeUI();
   renderActiveView();
 });
 
 const STORAGE_KEY = 'ftg_grader_v3';
 
-$('#saveBtn').addEventListener('click', () => {
+// Builds the full serializable payload for the current session (both
+// trainees) from live state + the on-screen session fields. Shared by the
+// local "Save (device)" button and the cloud "Save Report" button, so there
+// is exactly one place that defines what a saved report contains.
+function collectSessionPayload() {
   // Make sure the currently-visible trainee's live field values are captured
   // into state before we serialize both trainees.
   PROFILE_FIELDS.forEach(f => {
@@ -2279,7 +2425,7 @@ $('#saveBtn').addEventListener('click', () => {
   });
   current().overall.comment = $('#overallComment').value;
 
-  const payload = {
+  return {
     v: 'v3-1',
     session: {
       trainer:  $('#trainerNum').value,
@@ -2307,6 +2453,76 @@ $('#saveBtn').addEventListener('click', () => {
       }
     }
   };
+}
+
+// Applies a previously-saved payload (same shape as collectSessionPayload())
+// back into live state + the on-screen session fields. Shared by the local
+// "Load (device)" button and loading a report from "My Reports".
+function applyLoadedPayload(payload) {
+  if (payload.session) {
+    $('#trainerNum').value  = payload.session.trainer || '';
+    $('#sessionName').value = payload.session.name || '';
+    $('#exerciseNum').value = payload.session.exercise || '';
+    $('#sessionDate').value = payload.session.date || '';
+  }
+  if (payload.elpTrainer) Object.assign(state.elpTrainer, payload.elpTrainer);
+
+  if (payload.trainees) {
+    // v5+: full profile object. v4: only had a bare staffNum string — map
+    // that into the new profile.companyId field so old saves still load.
+    [1, 2].forEach(n => {
+      const saved = payload.trainees[n];
+      if (!saved) return;
+      if (saved.profile) {
+        Object.assign(state.trainees[n].profile, saved.profile);
+      } else if (saved.staffNum != null) {
+        state.trainees[n].profile.companyId = saved.staffNum;
+      }
+      if (saved.comps) Object.assign(state.trainees[n].comps, saved.comps);
+      state.trainees[n].overall.override = saved.overall?.override ?? null;
+      state.trainees[n].overall.comment  = saved.overall?.comment ?? '';
+      // mt only exists from v6 onward — older saves simply start with a fresh MT section
+      if (saved.mt) {
+        state.trainees[n].mt.objectives   = saved.mt.objectives?.length ? saved.mt.objectives : [makeMTObjective()];
+        state.trainees[n].mt.overallComment = saved.mt.overallComment || '';
+        if (saved.mt.compRows) Object.assign(state.trainees[n].mt.compRows, saved.mt.compRows);
+        if (saved.mt.efato) Object.assign(state.trainees[n].mt.efato, saved.mt.efato);
+      }
+      // elp only exists from v7 onward — older saves simply start with a fresh ELP section
+      if (saved.elp) {
+        if (saved.elp.scores) Object.assign(state.trainees[n].elp.scores, saved.elp.scores);
+        if (saved.elp.comments) Object.assign(state.trainees[n].elp.comments, saved.elp.comments);
+        if (saved.elp.autoComment) {
+          Object.assign(state.trainees[n].elp.autoComment, saved.elp.autoComment);
+        } else if (saved.elp.comments) {
+          // Older saves (pre auto-comment feature) — treat any existing
+          // comment text as manually written, so it's protected from now on.
+          ELP_ITEMS.forEach(i => {
+            state.trainees[n].elp.autoComment[i.key] = !saved.elp.comments[i.key];
+          });
+        }
+        state.trainees[n].elp.override = saved.elp.override ?? null;
+        state.trainees[n].elp.overallComments = saved.elp.overallComments || '';
+      }
+    });
+    state.activeTrainee = payload.activeTrainee || 1;
+    state.activeView = payload.activeView || { 1: 'eval', 2: 'eval' };
+  } else if (payload.comps) {
+    // Backwards-compatible: even older single-trainee saves land on Trainee 1
+    state.trainees[1].profile.companyId = payload.session?.trainee || '';
+    Object.assign(state.trainees[1].comps, payload.comps);
+    state.trainees[1].overall.override = payload.overall?.override ?? null;
+    state.trainees[1].overall.comment  = payload.overall?.comment ?? '';
+    state.activeTrainee = 1;
+    state.activeView = { 1: 'eval', 2: 'eval' };
+  }
+
+  syncTraineeUI();
+  renderActiveView();
+}
+
+$('#saveBtn').addEventListener('click', () => {
+  const payload = collectSessionPayload();
   localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
   alert('Saved to this browser/device.');
 });
@@ -2315,68 +2531,128 @@ $('#loadBtn').addEventListener('click', () => {
   const raw = localStorage.getItem(STORAGE_KEY);
   if (!raw) { alert('No saved session found.'); return; }
   try {
-    const payload = JSON.parse(raw);
-    if (payload.session) {
-      $('#trainerNum').value  = payload.session.trainer || '';
-      $('#sessionName').value = payload.session.name || '';
-      $('#exerciseNum').value = payload.session.exercise || '';
-      $('#sessionDate').value = payload.session.date || '';
-    }
-    if (payload.elpTrainer) Object.assign(state.elpTrainer, payload.elpTrainer);
-
-    if (payload.trainees) {
-      // v5+: full profile object. v4: only had a bare staffNum string — map
-      // that into the new profile.companyId field so old saves still load.
-      [1, 2].forEach(n => {
-        const saved = payload.trainees[n];
-        if (!saved) return;
-        if (saved.profile) {
-          Object.assign(state.trainees[n].profile, saved.profile);
-        } else if (saved.staffNum != null) {
-          state.trainees[n].profile.companyId = saved.staffNum;
-        }
-        if (saved.comps) Object.assign(state.trainees[n].comps, saved.comps);
-        state.trainees[n].overall.override = saved.overall?.override ?? null;
-        state.trainees[n].overall.comment  = saved.overall?.comment ?? '';
-        // mt only exists from v6 onward — older saves simply start with a fresh MT section
-        if (saved.mt) {
-          state.trainees[n].mt.objectives   = saved.mt.objectives?.length ? saved.mt.objectives : [makeMTObjective()];
-          state.trainees[n].mt.overallComment = saved.mt.overallComment || '';
-          if (saved.mt.compRows) Object.assign(state.trainees[n].mt.compRows, saved.mt.compRows);
-          if (saved.mt.efato) Object.assign(state.trainees[n].mt.efato, saved.mt.efato);
-        }
-        // elp only exists from v7 onward — older saves simply start with a fresh ELP section
-        if (saved.elp) {
-          if (saved.elp.scores) Object.assign(state.trainees[n].elp.scores, saved.elp.scores);
-          if (saved.elp.comments) Object.assign(state.trainees[n].elp.comments, saved.elp.comments);
-          if (saved.elp.autoComment) {
-            Object.assign(state.trainees[n].elp.autoComment, saved.elp.autoComment);
-          } else if (saved.elp.comments) {
-            // Older saves (pre auto-comment feature) — treat any existing
-            // comment text as manually written, so it's protected from now on.
-            ELP_ITEMS.forEach(i => {
-              state.trainees[n].elp.autoComment[i.key] = !saved.elp.comments[i.key];
-            });
-          }
-          state.trainees[n].elp.override = saved.elp.override ?? null;
-          state.trainees[n].elp.overallComments = saved.elp.overallComments || '';
-        }
-      });
-      state.activeTrainee = payload.activeTrainee || 1;
-      state.activeView = payload.activeView || { 1: 'eval', 2: 'eval' };
-    } else if (payload.comps) {
-      // Backwards-compatible: even older single-trainee saves land on Trainee 1
-      state.trainees[1].profile.companyId = payload.session?.trainee || '';
-      Object.assign(state.trainees[1].comps, payload.comps);
-      state.trainees[1].overall.override = payload.overall?.override ?? null;
-      state.trainees[1].overall.comment  = payload.overall?.comment ?? '';
-      state.activeTrainee = 1;
-      state.activeView = { 1: 'eval', 2: 'eval' };
-    }
-
-    syncTraineeUI();
-    renderActiveView();
+    applyLoadedPayload(JSON.parse(raw));
   } catch(e) { alert('Could not load saved data — it may be corrupted.'); }
+});
+
+/* ═══════════════════════════════════════
+   CLOUD REPORTS (Supabase "reports" table)
+   "Save Report" always belongs to the signed-in user (enforced by the
+   table's row-level security policies, not just by this client code).
+   First save of a session inserts a new row; after that, saving again
+   updates the same row until Clear All or loading a different report
+   resets state.currentReportId.
+═══════════════════════════════════════ */
+function reportRowFromPayload(payload) {
+  const t1 = payload.trainees[1], t2 = payload.trainees[2];
+  return {
+    session_name:    payload.session.name || null,
+    exercise:        payload.session.exercise || null,
+    session_date:    payload.session.date || null,
+    trainer_num:     payload.session.trainer || null,
+    trainee1_name:   t1.profile?.name || null,
+    trainee2_name:   t2.profile?.name || null,
+    overall_grade_1: state.trainees[1].overall.grade ?? null,
+    overall_grade_2: state.trainees[2].overall.grade ?? null,
+    data: payload
+  };
+}
+
+$('#cloudSaveBtn').addEventListener('click', async () => {
+  const btn = $('#cloudSaveBtn');
+  const prevLabel = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Saving…';
+  try {
+    const { data: { user } } = await sb.auth.getUser();
+    if (!user) { alert('You need to be signed in to save a report.'); return; }
+
+    const payload = collectSessionPayload();
+    const row = reportRowFromPayload(payload);
+    row.user_id = user.id;
+
+    let result;
+    if (state.currentReportId) {
+      result = await sb.from('reports').update(row).eq('id', state.currentReportId).select().single();
+    } else {
+      result = await sb.from('reports').insert(row).select().single();
+    }
+    if (result.error) throw result.error;
+    state.currentReportId = result.data.id;
+    alert('Report saved.');
+  } catch (e) {
+    alert('Could not save report: ' + (e.message || e));
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prevLabel;
+  }
+});
+
+const reportsOverlay = $('#reportsModalOverlay');
+const reportsBody    = $('#reportsModalBody');
+
+function closeReportsModal() { reportsOverlay.classList.remove('open'); }
+$('#reportsModalClose').addEventListener('click', closeReportsModal);
+reportsOverlay.addEventListener('click', e => { if (e.target === reportsOverlay) closeReportsModal(); });
+
+function fmtReportDate(iso) {
+  if (!iso) return '';
+  try { return new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }); }
+  catch { return iso; }
+}
+
+async function renderReportsList() {
+  reportsBody.innerHTML = '<div class="reports-empty">Loading…</div>';
+  const { data: { user } } = await sb.auth.getUser();
+  if (!user) { reportsBody.innerHTML = '<div class="reports-empty">Sign in to see your saved reports.</div>'; return; }
+
+  const { data, error } = await sb
+    .from('reports')
+    .select('id,created_at,session_name,exercise,session_date,trainer_num,trainee1_name,trainee2_name,overall_grade_1,overall_grade_2')
+    .order('created_at', { ascending: false });
+
+  if (error) { reportsBody.innerHTML = `<div class="reports-empty">Could not load reports: ${error.message}</div>`; return; }
+  if (!data || !data.length) { reportsBody.innerHTML = '<div class="reports-empty">No saved reports yet — use "☁️ Save Report" to create one.</div>'; return; }
+
+  reportsBody.innerHTML = '';
+  data.forEach(r => {
+    const names = [r.trainee1_name, r.trainee2_name].filter(Boolean).join(' · ');
+    const grades = [r.overall_grade_1, r.overall_grade_2].filter(g => g != null).map(g => `Grade ${g}`).join(' · ');
+    const row = el('div', { className: 'report-row' });
+    const main = el('div', { className: 'report-row-main' });
+    main.innerHTML =
+      `<div class="report-row-title">${r.session_name || 'Untitled session'}${r.exercise ? ' — ' + r.exercise : ''}</div>` +
+      `<div class="report-row-sub">${fmtReportDate(r.session_date || r.created_at)}${names ? ' · ' + names : ''}${grades ? ' · ' + grades : ''}</div>`;
+    const actions = el('div', { className: 'report-row-actions' });
+    const openBtn = el('button', { className: 'btn primary', textContent: 'Open' });
+    openBtn.addEventListener('click', () => loadReportFromCloud(r.id));
+    const delBtn = el('button', { className: 'btn danger', textContent: 'Delete' });
+    delBtn.addEventListener('click', () => deleteReportFromCloud(r.id));
+    actions.append(openBtn, delBtn);
+    row.append(main, actions);
+    reportsBody.append(row);
+  });
+}
+
+async function loadReportFromCloud(id) {
+  const { data, error } = await sb.from('reports').select('data').eq('id', id).single();
+  if (error) { alert('Could not load report: ' + error.message); return; }
+  applyLoadedPayload(data.data);
+  state.currentReportId = id;
+  closeReportsModal();
+}
+
+async function deleteReportFromCloud(id) {
+  if (!confirm('Delete this saved report permanently? This cannot be undone.')) return;
+  const { error } = await sb.from('reports').delete().eq('id', id);
+  if (error) { alert('Could not delete report: ' + error.message); return; }
+  if (state.currentReportId === id) state.currentReportId = null;
+  renderReportsList();
+}
+
+$('#myReportsBtn').addEventListener('click', () => {
+  reportsOverlay.classList.add('open');
+  renderReportsList();
 });
 
 /* ── Default date to today ── */
