@@ -652,6 +652,27 @@
     display: none;
   }
 
+  /* ── SBT / ISI Training tab ── */
+  .sbt-prog-table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+  .sbt-prog-table th { background: #dbeafe; padding: 9px 10px; font-size: 12px; text-align: center; color: var(--brand); }
+  .sbt-prog-table td { padding: 9px 10px; border-bottom: 1px solid var(--line); font-size: 13px; vertical-align: middle; }
+  .sbt-prog-table td.sbt-yes { text-align: center; width: 70px; }
+  .sbt-prog-table td.sbt-yes input { width: 18px; height: 18px; cursor: pointer; }
+  .sbt-chips { display: flex; gap: 8px; flex-wrap: wrap; padding: 4px; border-radius: 4px; }
+  .sbt-chips.sbt-required { background: #fecaca; }
+  .sbt-chip {
+    min-width: 30px; height: 28px; padding: 0 6px; display: inline-flex; align-items: center; justify-content: center;
+    border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: var(--muted);
+    font: inherit; font-size: 13px; cursor: pointer;
+  }
+  .sbt-chip:hover { border-color: var(--accent); color: var(--accent); }
+  .sbt-chip.on { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
+  .sbt-chip.na { border-radius: 50%; min-width: 34px; height: 34px; }
+  .sbt-empty { padding: 14px; text-align: center; color: var(--muted); font-size: 13px; }
+  .sbt-decl-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 0; }
+  .sbt-decl-text { font-size: 13px; font-weight: 500; text-transform: uppercase; }
+  .sbt-copy-row { margin-top: 8px; }
+
   /* ── Print ── */
   @media print {
     body { background: #fff; font-size: 11px; }
@@ -1010,6 +1031,7 @@
   <div class="view-tabs" id="viewTabs">
     <button class="view-tab active" data-view="eval">Evaluation</button>
     <button class="view-tab" data-view="mt">Manoeuvre Training</button>
+    <button class="view-tab" data-view="sbt">SBT / ISI Training (Day 2)</button>
     <button class="view-tab" data-view="elp">ELP Assessment</button>
   </div>
 
@@ -1076,6 +1098,7 @@
 
   <!-- ═══ ELP ASSESSMENT VIEW (English Language Proficiency, ICAO scale) ═══ -->
   <div id="elpView" style="display:none"></div>
+  <div id="sbtView" style="display:none"></div>
 
 
 <div class="watermark">© 2026 Roger Blithe · V3 · Not for redistribution or sharing without written approval</div>
@@ -1480,6 +1503,26 @@ function makeMTObjective() {
   return { id: `mtob-${Date.now()}-${Math.random().toString(36).slice(2,7)}`, text: '', status: null, outcome: null };
 }
 
+// SBT / ISI Training (Day 2): one objective outcome, the competencies it
+// touched, per-competency root cause + comment, the trainer's overall comment,
+// and the examiner's declaration.
+const SBT_LETTERS = [
+  { letter: 'K', key: 'knowledge' },
+  { letter: 'H', key: 'handling' },
+  { letter: 'A', key: 'automation' },
+  { letter: 'P', key: 'procedures' },
+  { letter: 'M', key: 'workload' },
+  { letter: 'S', key: 'situational' },
+  { letter: 'D', key: 'decisionmaking' },
+  { letter: 'C', key: 'communication' },
+  { letter: 'L', key: 'leadership' }
+];
+function makeSBTState() {
+  const compRows = {};
+  SBT_LETTERS.forEach(l => { compRows[l.key] = { rootCause: false, comment: '' }; });
+  return { status: null, comps: [], na: false, compRows, overallComment: '', declaration: null };
+}
+
 function makeTraineeState() {
   const compRows = {};
   COMP.forEach(c => { compRows[c.key] = { rootCause: false, comment: '' }; });
@@ -1502,6 +1545,7 @@ function makeTraineeState() {
       overallComment: '',
       efato: { trackingBeyond: null, speedBeyond: null, bankBeyond: null, pitchIncorrect: null, eosidIncorrect: null, proceduralIncorrect: null }
     },
+    sbt: makeSBTState(),
     elp: {
       scores: elpScores,
       comments: elpComments,
@@ -1559,6 +1603,7 @@ function initState() {
     t.overall.override = null;
     t.overall.comment  = '';
     t.mt = fresh.mt;
+    t.sbt = fresh.sbt;
     t.elp = fresh.elp;
   });
   state.activeTrainee = 1;
@@ -2060,6 +2105,135 @@ function renderMT() {
   wrap.append(cfSection);
 }
 
+
+/* ═══════════════════════════════════════
+   SBT / ISI TRAINING (Day 2)
+═══════════════════════════════════════ */
+function renderSBT() {
+  const sbt = current().sbt;
+  const wrap = $('#sbtView');
+  wrap.innerHTML = '';
+
+  /* ── Objective / Progress / Competency ── */
+  const objSection = el('div', { className: 'mt-section' });
+  objSection.append(el('h3', { textContent: 'Objective' }));
+  const table = el('table', { className: 'sbt-prog-table' });
+  const hr = el('tr');
+  ['Progress', 'Yes', 'Competency', 'NA'].forEach(t => hr.append(el('th', { textContent: t })));
+  const thead = el('thead'); thead.append(hr); table.append(thead);
+
+  const tbody = el('tbody');
+  [['achieved','Objective(s) Achieved'],['additional','Objective(s) Achieved with Additional Practice'],['not','Objective(s) Not Achieved']].forEach(([val, label]) => {
+    const row = el('tr');
+    row.append(el('td', { textContent: label }));
+
+    const tdYes = el('td', { className: 'sbt-yes' });
+    const cb = el('input'); cb.type = 'checkbox'; cb.checked = sbt.status === val;
+    cb.addEventListener('change', () => {
+      sbt.status = cb.checked ? val : null;
+      if (!cb.checked) { sbt.comps = []; sbt.na = false; }
+      renderSBT();
+    });
+    tdYes.append(cb);
+    row.append(tdYes);
+
+    const tdComp = el('td');
+    const tdNA = el('td'); tdNA.style.textAlign = 'center';
+    if (sbt.status === val) {
+      const chips = el('div', { className: 'sbt-chips' + (!sbt.comps.length && !sbt.na ? ' sbt-required' : '') });
+      SBT_LETTERS.forEach(l => {
+        const chip = el('button', { type: 'button', className: 'sbt-chip' + (sbt.comps.includes(l.key) ? ' on' : ''), textContent: l.letter });
+        const c = COMP.find(x => x.key === l.key);
+        if (c) chip.title = c.title;
+        chip.addEventListener('click', () => {
+          sbt.na = false;
+          sbt.comps = sbt.comps.includes(l.key) ? sbt.comps.filter(k => k !== l.key) : [...sbt.comps, l.key];
+          renderSBT();
+        });
+        chips.append(chip);
+      });
+      tdComp.append(chips);
+      const naChip = el('button', { type: 'button', className: 'sbt-chip na' + (sbt.na ? ' on' : ''), textContent: 'NA', title: 'Not applicable' });
+      naChip.addEventListener('click', () => { sbt.na = !sbt.na; if (sbt.na) sbt.comps = []; renderSBT(); });
+      tdNA.append(naChip);
+    }
+    row.append(tdComp, tdNA);
+    tbody.append(row);
+  });
+  table.append(tbody);
+  objSection.append(table);
+  wrap.append(objSection);
+
+  /* ── Competency / Root Cause / Comments (rows for the selected competencies) ── */
+  const compSection = el('div', { className: 'mt-section' });
+  compSection.append(el('h3', { textContent: 'Competency' }));
+  const selected = SBT_LETTERS.filter(l => sbt.comps.includes(l.key));
+  if (!selected.length) {
+    compSection.append(el('div', { className: 'sbt-empty', textContent: 'Select an objective outcome, then pick the competencies involved above.' }));
+  } else {
+    const ct = el('table', { className: 'mt-comp-table' });
+    const chr = el('tr');
+    ['Competency', 'Root Cause', 'Comments'].forEach(t => chr.append(el('th', { textContent: t })));
+    const cth = el('thead'); cth.append(chr); ct.append(cth);
+    const ctb = el('tbody');
+    selected.forEach(l => {
+      const c = COMP.find(x => x.key === l.key);
+      const rowState = sbt.compRows[l.key] || (sbt.compRows[l.key] = { rootCause: false, comment: '' });
+      const row = el('tr');
+      const tdTitle = el('td', { textContent: `${l.letter} - ${c ? c.title : l.key}` });
+      const tdRc = el('td');
+      const rc = el('input'); rc.type = 'checkbox'; rc.checked = !!rowState.rootCause;
+      rc.addEventListener('change', e => { rowState.rootCause = e.target.checked; });
+      tdRc.append(rc);
+      const tdCm = el('td');
+      const ta = el('textarea', { className: 'mt-comment', placeholder: 'Comment…', value: rowState.comment || '' });
+      ta.rows = 2;
+      ta.addEventListener('input', e => { rowState.comment = e.target.value; });
+      tdCm.append(ta);
+      row.append(tdTitle, tdRc, tdCm);
+      ctb.append(row);
+    });
+    ct.append(ctb);
+    compSection.append(ct);
+  }
+  wrap.append(compSection);
+
+  /* ── Overall comments from Trainer B ── */
+  const ovSection = el('div', { className: 'mt-section' });
+  ovSection.append(el('h3', { textContent: 'SBT and ISI Training (Overall Comments) from Trainer B' }));
+  const ov = el('textarea', { className: 'mt-comment', placeholder: 'Overall comments…', value: sbt.overallComment || '' });
+  ov.rows = 5;
+  ov.addEventListener('input', e => { sbt.overallComment = e.target.value; });
+  ovSection.append(ov);
+  const copyRow = el('div', { className: 'sbt-copy-row' });
+  const copyBtn = el('button', { className: 'copy-btn', type: 'button', textContent: '📋 Copy', title: 'Copy to clipboard' });
+  copyBtn.addEventListener('click', () => copyTextToClipboard(ov.value, copyBtn));
+  copyRow.append(copyBtn);
+  ovSection.append(copyRow);
+  wrap.append(ovSection);
+
+  /* ── Declaration – Examiner Session 2 ── */
+  const declSection = el('div', { className: 'mt-section' });
+  declSection.append(el('h3', { textContent: 'Declaration - Examiner Session 2' }));
+  const declRow = el('div', { className: 'sbt-decl-row' });
+  declRow.append(el('div', {
+    className: 'sbt-decl-text',
+    textContent: 'I certify that the trainee has met the required standard, as documented in section 3.1.1 and 2.1.4.2.3.11 of the Emirates OMD, in all competencies detailed in the form…'
+  }));
+  const choice = el('div', { className: 'mt-efato-choice' });
+  [['yes','Yes'],['no','No']].forEach(([val, lbl]) => {
+    const lb = el('label');
+    const inp = el('input'); inp.type = 'radio'; inp.name = 'sbt-decl'; inp.value = val;
+    if (sbt.declaration === val) inp.checked = true;
+    inp.addEventListener('change', () => { sbt.declaration = val; });
+    lb.append(inp, document.createTextNode(lbl));
+    choice.append(lb);
+  });
+  declRow.append(choice);
+  declSection.append(declRow);
+  wrap.append(declSection);
+}
+
 /* ═══════════════════════════════════════
    ELP ASSESSMENT (English Language Proficiency, ICAO 1–6 scale)
 ═══════════════════════════════════════ */
@@ -2211,11 +2385,13 @@ function renderActiveView() {
   $('#evalView').style.display = view === 'eval' ? '' : 'none';
   $('#mtView').style.display   = view === 'mt'   ? '' : 'none';
   $('#elpView').style.display  = view === 'elp'  ? '' : 'none';
+  $('#sbtView').style.display  = view === 'sbt'  ? '' : 'none';
   document.querySelectorAll('.view-tab').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.view === view);
   });
   if (view === 'eval') render();
   else if (view === 'mt') renderMT();
+  else if (view === 'sbt') renderSBT();
   else renderELP();
 }
 
@@ -2453,6 +2629,7 @@ function collectSessionPayload() {
         comps: state.trainees[1].comps,
         overall: { override: state.trainees[1].overall.override, comment: state.trainees[1].overall.comment },
         mt: state.trainees[1].mt,
+        sbt: state.trainees[1].sbt,
         elp: state.trainees[1].elp
       },
       2: {
@@ -2460,6 +2637,7 @@ function collectSessionPayload() {
         comps: state.trainees[2].comps,
         overall: { override: state.trainees[2].overall.override, comment: state.trainees[2].overall.comment },
         mt: state.trainees[2].mt,
+        sbt: state.trainees[2].sbt,
         elp: state.trainees[2].elp
       }
     }
@@ -2498,6 +2676,12 @@ function applyLoadedPayload(payload) {
         state.trainees[n].mt.overallComment = saved.mt.overallComment || '';
         if (saved.mt.compRows) Object.assign(state.trainees[n].mt.compRows, saved.mt.compRows);
         if (saved.mt.efato) Object.assign(state.trainees[n].mt.efato, saved.mt.efato);
+      }
+      // SBT / ISI tab: reset first so older reports (no sbt) don't inherit the previous session's entries
+      state.trainees[n].sbt = makeSBTState();
+      if (saved.sbt) {
+        Object.assign(state.trainees[n].sbt, saved.sbt);
+        state.trainees[n].sbt.compRows = Object.assign(makeSBTState().compRows, saved.sbt.compRows || {});
       }
       // elp only exists from v7 onward — older saves simply start with a fresh ELP section
       if (saved.elp) {
