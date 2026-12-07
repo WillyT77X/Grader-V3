@@ -1033,7 +1033,7 @@
     <span class="sep">|</span>
     <span><strong>Outcomes (TEM):</strong> <strong>HE</strong> = Highly Effective (5) · <strong>E</strong> = Effective (4) · <strong>ME</strong> = Minimum Effective (3) · <strong>LTE</strong> = Less Than Effective (2) · <strong>DTE</strong> = Detrimental (1)</span>
     <span class="sep">|</span>
-    <span><strong>Suggested grade:</strong> the lowest of How Many (breadth of OBs demonstrated) · How Often (consistency of –/0/+ marks) · TEM Outcome — never an average. Trainer sets the final grade. Grade ≤2 flags Root Cause.</span>
+    <span><strong>Suggested grade:</strong> the evidence average rounded to the nearest whole grade (–=1.5, 0=3.5, +=5; a TEM outcome replaces the mark for that OB). M · O · T show How Many / How Often / TEM Outcome for reference. Trainer sets the final grade. Grade ≤2 flags Root Cause.</span>
     <span class="sep">|</span>
     <span><strong>Note:</strong> OBs are not listed in priority order — any OB can be decisive regardless of position.</span>
     <span class="sep">|</span>
@@ -1321,6 +1321,11 @@ const sb = window.sb; // Supabase client created in the auth script above — us
 // Suggested competency grade = lowest of three dimensions — How Many (breadth),
 // How Often (consistency), TEM Outcome — never an average, and never weighted
 // by an OB's position in the list.
+// How the suggested competency grade is derived:
+//   'average' — the evidence average (shown as "avg x.xx"), rounded to the nearest grade
+//   'lowest'  — the lowest of How Many / How Often / TEM Outcome (original CBTA trial rule)
+// Flip this one value to switch behaviour everywhere.
+const SUGGEST_MODE = 'average';
 const OB_STATE_ORDER = ['minus','zero','plus'];
 function dimensionsForComp(cs) {
   const marked = cs.obs.filter(o => OB_STATE_ORDER.includes(o.grade));
@@ -2232,7 +2237,13 @@ function updateComp(key) {
   cs.dims = { howMany, howOften, outcome };
 
   const bands = [howMany, howOften, outcome].filter(v => v != null);
-  cs.suggested = bands.length ? Math.min(...bands) : null;
+  if (SUGGEST_MODE === 'average') {
+    // Suggested = evidence average rounded to the nearest whole grade (1–5).
+    const avg = evidenceAvg(cs);
+    cs.suggested = avg != null ? Math.min(5, Math.max(1, Math.round(avg))) : null;
+  } else {
+    cs.suggested = bands.length ? Math.min(...bands) : null;
+  }
   // Low grade is only a CANDIDATE for Root Cause, not an automatic flag — with
   // several competencies at ≤2 in the same session, the trainer decides which
   // one is actually the primary driver. See rootCauseSuggested / rc-hint below.
@@ -2264,7 +2275,7 @@ function updateComp(key) {
   if (avgRefEl) avgRefEl.textContent = `avg ${fmt2(evidenceAvg(cs))}`;
   if (avEl) {
     avEl.innerHTML = dimsHTML(howMany, howOften, outcome);
-    avEl.title = 'How Many · How Often · TEM Outcome (lowest of the three wins)';
+    avEl.title = 'How Many · How Often · TEM Outcome (reference — suggested grade follows the evidence average)';
   }
   if (rcEl)  rcEl.style.display = cs.rootCause ? '' : 'none';
   if (ovEl)  ovEl.style.display = cs.override != null ? 'inline-block' : 'none';
