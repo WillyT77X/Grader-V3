@@ -2109,6 +2109,34 @@ function renderMT() {
 /* ═══════════════════════════════════════
    SBT / ISI TRAINING (Day 2)
 ═══════════════════════════════════════ */
+// SBT has no 1–5 grade, so the objective outcome sets the tone of the draft:
+// Achieved → 4 (good), Achieved with Additional Practice → 3 (adequate),
+// Not Achieved → 2 (shortfall). Same Edge Function and style guide as Evaluation.
+const SBT_STATUS_GRADE = { achieved: 4, additional: 3, not: 2 };
+// Plain-language meaning of each outcome, passed to the drafter so the wording
+// is right: OWAP = standard met but with more instructor input than planned;
+// ONA = objectives not achieved (equivalent to grade 1 or 2).
+const SBT_STATUS_CONTEXT = {
+  achieved:   'objectives achieved',
+  additional: 'objectives achieved with additional practice - more instructor input than planned was needed, but the required standard was met',
+  not:        'objectives not achieved - the required standard was not met'
+};
+
+function sbtDraftButton(label, getPayload, fallback, onText) {
+  const btn = el('button', { className: 'draft-btn', type: 'button', textContent: label });
+  btn.addEventListener('click', async () => {
+    if (!current().sbt.status) { alert('Select an objective outcome first (Achieved / Additional Practice / Not Achieved).'); return; }
+    btn.disabled = true;
+    const prev = btn.textContent;
+    btn.textContent = 'Drafting…';
+    const aiText = await callAIDraft(getPayload());
+    onText(aiText || fallback());
+    btn.disabled = false;
+    btn.textContent = prev;
+  });
+  return btn;
+}
+
 function renderSBT() {
   const sbt = current().sbt;
   const wrap = $('#sbtView');
@@ -2190,6 +2218,24 @@ function renderSBT() {
       ta.rows = 2;
       ta.addEventListener('input', e => { rowState.comment = e.target.value; });
       tdCm.append(ta);
+      const grade = SBT_STATUS_GRADE[sbt.status] || null;
+      const idx = SBT_LETTERS.indexOf(l);
+      const draft = sbtDraftButton('✍️ Draft Comment',
+        () => ({
+          kind: 'comp',
+          competencyTitle: `${c ? c.title : l.key} (SBT/ISI training: ${SBT_STATUS_CONTEXT[sbt.status]})`,
+          grade,
+          dims: {},
+          avg: null,
+          los: { level: null, recovery: false },
+          rootCause: !!rowState.rootCause,
+          obs: []
+        }),
+        () => draftCompComment(c, { grade, los: {}, rootCause: !!rowState.rootCause }, idx),
+        text => { rowState.comment = text; ta.value = text; });
+      const cp = el('button', { className: 'copy-btn', type: 'button', textContent: '📋 Copy', title: 'Copy to clipboard' });
+      cp.addEventListener('click', () => copyTextToClipboard(ta.value, cp));
+      tdCm.append(draft, cp);
       row.append(tdTitle, tdRc, tdCm);
       ctb.append(row);
     });
@@ -2206,9 +2252,22 @@ function renderSBT() {
   ov.addEventListener('input', e => { sbt.overallComment = e.target.value; });
   ovSection.append(ov);
   const copyRow = el('div', { className: 'sbt-copy-row' });
+  const ovGrade = SBT_STATUS_GRADE[sbt.status] || null;
+  const ovDraft = sbtDraftButton('✍️ Draft Overall Comment',
+    () => ({
+      kind: 'overall',
+      overallGrade: ovGrade,
+      overallAvg: null,
+      competencies: [{ title: `SBT/ISI training outcome: ${SBT_STATUS_CONTEXT[sbt.status]}`, grade: ovGrade }].concat(selected.map(l => {
+        const c = COMP.find(x => x.key === l.key);
+        return { title: c ? c.title : l.key, grade: ovGrade };
+      }))
+    }),
+    () => draftOverallComment({ grade: ovGrade }),
+    text => { sbt.overallComment = text; ov.value = text; });
   const copyBtn = el('button', { className: 'copy-btn', type: 'button', textContent: '📋 Copy', title: 'Copy to clipboard' });
   copyBtn.addEventListener('click', () => copyTextToClipboard(ov.value, copyBtn));
-  copyRow.append(copyBtn);
+  copyRow.append(ovDraft, copyBtn);
   ovSection.append(copyRow);
   wrap.append(ovSection);
 
