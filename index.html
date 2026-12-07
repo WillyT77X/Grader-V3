@@ -2223,6 +2223,9 @@ function renderSBT() {
       const draft = sbtDraftButton('✍️ Draft Comment',
         () => ({
           kind: 'comp',
+          module: 'sbt',
+          outcome: SBT_STATUS_CONTEXT[sbt.status],
+          notes: ta.value.trim(),
           competencyTitle: `${c ? c.title : l.key} (SBT/ISI training: ${SBT_STATUS_CONTEXT[sbt.status]})`,
           grade,
           dims: {},
@@ -2256,6 +2259,9 @@ function renderSBT() {
   const ovDraft = sbtDraftButton('✍️ Draft Overall Comment',
     () => ({
       kind: 'overall',
+      module: 'sbt',
+      outcome: SBT_STATUS_CONTEXT[sbt.status],
+      notes: ov.value.trim(),
       overallGrade: ovGrade,
       overallAvg: null,
       competencies: [{ title: `SBT/ISI training outcome: ${SBT_STATUS_CONTEXT[sbt.status]}`, grade: ovGrade }].concat(selected.map(l => {
