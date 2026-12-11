@@ -1541,6 +1541,9 @@ function makeTraineeState() {
     overall: { suggested: null, override: null, avg: null, grade: null, comment: '' },
     mt: {
       objectives: [ makeMTObjective() ], // start with one blank row
+      status: null,                      // online-form Progress: 'achieved' | 'additional' | 'not'
+      na: false,
+      selectedComps: [],                 // competency keys the trainer is commenting on (K H A P M S D C L)
       compRows,
       overallComment: '',
       efato: { trackingBeyond: null, speedBeyond: null, bankBeyond: null, pitchIncorrect: null, eosidIncorrect: null, proceduralIncorrect: null }
@@ -1951,6 +1954,37 @@ function render() {
 /* ═══════════════════════════════════════
    MANOEUVRE TRAINING (objective-driven, separate from EVAL)
 ═══════════════════════════════════════ */
+// Manoeuvre Training drafting helpers. The objectives' Progress choices set the
+// tone (same mapping as SBT): any Not Achieved -> ONA, else any Additional
+// Practice -> OWAP, else Achieved.
+const MT_STATUS_CONTEXT = {
+  achieved:   'objectives achieved',
+  additional: 'objectives achieved with additional practice - more instructor input than planned was needed, but the required standard was met',
+  not:        'objectives not achieved - the required standard was not met'
+};
+function mtOutcomeStatus(mt) {
+  if (mt.status) return mt.status;
+  const st = mt.objectives.map(o => o.status); // older saves
+  if (st.includes('not')) return 'not';
+  if (st.includes('additional')) return 'additional';
+  if (st.includes('achieved')) return 'achieved';
+  return null;
+}
+function mtDraftButton(label, getPayload, fallback, onText) {
+  const btn = el('button', { className: 'draft-btn', type: 'button', textContent: label });
+  btn.addEventListener('click', async () => {
+    if (!mtOutcomeStatus(current().mt)) { alert('Set Progress (Achieved / Additional Practice / Not Achieved) on an objective first.'); return; }
+    btn.disabled = true;
+    const prev = btn.textContent;
+    btn.textContent = 'Drafting…';
+    const aiText = await callAIDraft(getPayload());
+    onText(aiText || fallback());
+    btn.disabled = false;
+    btn.textContent = prev;
+  });
+  return btn;
+}
+
 function renderMT() {
   const mt = current().mt;
   const wrap = $('#mtView');
@@ -1967,12 +2001,12 @@ function renderMT() {
 
   /* ── Manoeuvre Training Objectives (dynamic list, each with TEM outcome) ── */
   const objSection = el('div', { className: 'mt-section' });
-  objSection.append(el('h3', { textContent: 'Manoeuvre Training Objective' }));
+  objSection.append(el('h3', { textContent: 'Manoeuvres / Objectives' }));
 
   const objTable = el('table', { className: 'mt-obj-table' });
   const objThead = el('thead');
   const objHrow = el('tr');
-  ['Objective', 'Progress', 'TEM Outcome', ''].forEach(t => objHrow.append(el('th', { textContent: t })));
+  ['Objective', 'TEM Outcome', ''].forEach(t => objHrow.append(el('th', { textContent: t })));
   objThead.append(objHrow);
   objTable.append(objThead);
 
@@ -1986,19 +2020,6 @@ function renderMT() {
     textArea.rows = 2;
     textArea.addEventListener('input', e => { obj.text = e.target.value; });
     tdText.append(textArea);
-
-    /* Progress status */
-    const tdStatus = el('td');
-    const statusWrap = el('div', { className: 'mt-status-radios' });
-    [['achieved','Achieved'],['additional','Achieved with Additional Practice'],['not','Not Achieved']].forEach(([val,lbl]) => {
-      const lbl2 = el('label', { className: 'mt-status-label' });
-      const inp = el('input'); inp.type = 'radio'; inp.name = `mtstatus-${obj.id}`; inp.value = val;
-      if (obj.status === val) inp.checked = true;
-      inp.addEventListener('change', () => { obj.status = val; });
-      lbl2.append(inp, document.createTextNode(lbl));
-      statusWrap.append(lbl2);
-    });
-    tdStatus.append(statusWrap);
 
     /* TEM outcome — same 1–5 chip scale used in Evaluation */
     const tdOutcome = el('td');
@@ -2023,7 +2044,7 @@ function renderMT() {
     });
     tdRemove.append(removeBtn);
 
-    row.append(tdText, tdStatus, tdOutcome, tdRemove);
+    row.append(tdText, tdOutcome, tdRemove);
     objTbody.append(row);
   });
   objTable.append(objTbody);
@@ -2034,33 +2055,109 @@ function renderMT() {
   objSection.append(addBtn);
   wrap.append(objSection);
 
-  /* ── Competency / Root Cause / Comments ── */
+  /* ── Objective / Progress / Competency (mirrors the online form) ── */
+  if (!mt.selectedComps) mt.selectedComps = [];
+  const progSection = el('div', { className: 'mt-section' });
+  progSection.append(el('h3', { textContent: 'Manoeuvre Training Objective' }));
+  const progTable = el('table', { className: 'sbt-prog-table' });
+  const progHr = el('tr');
+  ['Progress', 'Yes', 'Competency', 'NA'].forEach(t => progHr.append(el('th', { textContent: t })));
+  const progThead = el('thead'); progThead.append(progHr); progTable.append(progThead);
+  const progBody = el('tbody');
+  const curStatus = mtOutcomeStatus(mt);
+  [['achieved','Objective(s) Achieved'],['additional','Objective(s) Achieved with Additional Practice'],['not','Objective(s) Not Achieved']].forEach(([val, label]) => {
+    const row = el('tr');
+    row.append(el('td', { textContent: label }));
+    const tdYes = el('td', { className: 'sbt-yes' });
+    const cb = el('input'); cb.type = 'checkbox'; cb.checked = curStatus === val;
+    cb.addEventListener('change', () => {
+      mt.status = cb.checked ? val : null;
+      mt.objectives.forEach(o => { o.status = null; }); // form-level Progress replaces older per-objective ones
+      if (!cb.checked) { mt.selectedComps = []; mt.na = false; }
+      renderMT();
+    });
+    tdYes.append(cb);
+    row.append(tdYes);
+    const tdComp = el('td');
+    const tdNA = el('td'); tdNA.style.textAlign = 'center';
+    if (curStatus === val) {
+      const chips = el('div', { className: 'sbt-chips' + (!mt.selectedComps.length && !mt.na ? ' sbt-required' : '') });
+      SBT_LETTERS.forEach(l => {
+        const chip = el('button', { type: 'button', className: 'sbt-chip' + (mt.selectedComps.includes(l.key) ? ' on' : ''), textContent: l.letter });
+        const cc = COMP.find(x => x.key === l.key);
+        if (cc) chip.title = cc.title;
+        chip.addEventListener('click', () => {
+          mt.status = val; mt.na = false;
+          mt.selectedComps = mt.selectedComps.includes(l.key) ? mt.selectedComps.filter(k => k !== l.key) : [...mt.selectedComps, l.key];
+          renderMT();
+        });
+        chips.append(chip);
+      });
+      tdComp.append(chips);
+      const naChip = el('button', { type: 'button', className: 'sbt-chip na' + (mt.na ? ' on' : ''), textContent: 'NA', title: 'Not applicable' });
+      naChip.addEventListener('click', () => { mt.status = val; mt.na = !mt.na; if (mt.na) mt.selectedComps = []; renderMT(); });
+      tdNA.append(naChip);
+    }
+    row.append(tdComp, tdNA);
+    progBody.append(row);
+  });
+  progTable.append(progBody);
+  progSection.append(progTable);
+  wrap.append(progSection);
+
+  /* ── Competency / Root Cause / Comments (rows for the selected competencies) ── */
   const compSection = el('div', { className: 'mt-section' });
   compSection.append(el('h3', { textContent: 'Competency' }));
-  const compTable = el('table', { className: 'mt-comp-table' });
-  const compThead = el('thead');
-  const compHrow = el('tr');
-  ['Competency', 'Root Cause', 'Comments'].forEach(t => compHrow.append(el('th', { textContent: t })));
-  compThead.append(compHrow);
-  compTable.append(compThead);
-  const compTbody = el('tbody');
-  COMP.forEach(c => {
-    const rowState = mt.compRows[c.key];
-    const row = el('tr');
-    const tdTitle = el('td', { textContent: c.title });
-    const tdRc = el('td');
-    const rcCheck = el('input'); rcCheck.type = 'checkbox'; rcCheck.checked = !!rowState.rootCause;
-    rcCheck.addEventListener('change', e => { rowState.rootCause = e.target.checked; });
-    tdRc.append(rcCheck);
-    const tdComment = el('td');
-    const cmtInp = el('input'); cmtInp.type = 'text'; cmtInp.value = rowState.comment || ''; cmtInp.placeholder = 'Comment…';
-    cmtInp.addEventListener('input', e => { rowState.comment = e.target.value; });
-    tdComment.append(cmtInp);
-    row.append(tdTitle, tdRc, tdComment);
-    compTbody.append(row);
-  });
-  compTable.append(compTbody);
-  compSection.append(compTable);
+  const selected = SBT_LETTERS.filter(l => mt.selectedComps.includes(l.key));
+  if (!selected.length) {
+    compSection.append(el('div', { className: 'sbt-empty', textContent: 'Tick an objective outcome above, then pick the competencies involved.' }));
+  } else {
+    const compTable = el('table', { className: 'mt-comp-table' });
+    const compThead = el('thead');
+    const compHrow = el('tr');
+    ['Competency', 'Root Cause', 'Comments'].forEach(t => compHrow.append(el('th', { textContent: t })));
+    compThead.append(compHrow);
+    compTable.append(compThead);
+    const compTbody = el('tbody');
+    selected.forEach(l => {
+      const c = COMP.find(x => x.key === l.key);
+      const rowState = mt.compRows[l.key] || (mt.compRows[l.key] = { rootCause: false, comment: '' });
+      const row = el('tr');
+      const tdTitle = el('td', { textContent: `${l.letter} - ${c ? c.title : l.key}` });
+      const tdRc = el('td');
+      const rcCheck = el('input'); rcCheck.type = 'checkbox'; rcCheck.checked = !!rowState.rootCause;
+      rcCheck.addEventListener('change', e => { rowState.rootCause = e.target.checked; });
+      tdRc.append(rcCheck);
+      const tdComment = el('td');
+      const ta = el('textarea', { className: 'mt-comment', placeholder: 'Comment…', value: rowState.comment || '' });
+      ta.rows = 2;
+      ta.addEventListener('input', e => { rowState.comment = e.target.value; });
+      tdComment.append(ta);
+      const draft = mtDraftButton('✍️ Draft Comment',
+        () => {
+          const st = mtOutcomeStatus(mt);
+          return {
+            kind: 'comp', module: 'mt',
+            outcome: MT_STATUS_CONTEXT[st],
+            manoeuvres: mt.objectives.map(o => (o.text || '').trim()).filter(Boolean).join('; '),
+            notes: ta.value.trim(),
+            competencyTitle: `${c ? c.title : l.key} (Manoeuvre training: ${MT_STATUS_CONTEXT[st]})`,
+            grade: SBT_STATUS_GRADE[st] || null,
+            dims: {}, avg: null, los: { level: null, recovery: false },
+            rootCause: !!rowState.rootCause, obs: []
+          };
+        },
+        () => draftCompComment(c, { grade: SBT_STATUS_GRADE[mtOutcomeStatus(mt)] || null, los: {}, rootCause: !!rowState.rootCause }, SBT_LETTERS.indexOf(l)),
+        text => { rowState.comment = text; ta.value = text; });
+      const cp = el('button', { className: 'copy-btn', type: 'button', textContent: '📋 Copy', title: 'Copy to clipboard' });
+      cp.addEventListener('click', () => copyTextToClipboard(ta.value, cp));
+      tdComment.append(draft, cp);
+      row.append(tdTitle, tdRc, tdComment);
+      compTbody.append(row);
+    });
+    compTable.append(compTbody);
+    compSection.append(compTable);
+  }
   wrap.append(compSection);
 
   /* ── Overall Comments from Trainer ── */
@@ -2069,6 +2166,27 @@ function renderMT() {
   const overallCmt = el('textarea', { className: 'mt-comment', placeholder: 'Overall comments…', value: mt.overallComment || '' });
   overallCmt.addEventListener('input', e => { mt.overallComment = e.target.value; });
   overallSection.append(overallCmt);
+  const ovRow = el('div', { className: 'sbt-copy-row' });
+  const ovDraft = mtDraftButton('✍️ Draft Overall Comment',
+    () => {
+      const st = mtOutcomeStatus(mt);
+      return {
+        kind: 'overall', module: 'mt',
+        outcome: MT_STATUS_CONTEXT[st],
+        manoeuvres: mt.objectives.map(o => (o.text || '').trim()).filter(Boolean).join('; '),
+        notes: overallCmt.value.trim(),
+        overallGrade: SBT_STATUS_GRADE[st] || null,
+        overallAvg: null,
+        competencies: [{ title: `Manoeuvre training outcome: ${MT_STATUS_CONTEXT[st]}`, grade: SBT_STATUS_GRADE[st] || null }]
+          .concat(selected.map(l => { const c = COMP.find(x => x.key === l.key); return { title: c ? c.title : l.key, grade: SBT_STATUS_GRADE[st] || null }; }))
+      };
+    },
+    () => draftOverallComment({ grade: SBT_STATUS_GRADE[mtOutcomeStatus(mt)] || null }),
+    text => { mt.overallComment = text; overallCmt.value = text; });
+  const ovCopy = el('button', { className: 'copy-btn', type: 'button', textContent: '📋 Copy', title: 'Copy to clipboard' });
+  ovCopy.addEventListener('click', () => copyTextToClipboard(overallCmt.value, ovCopy));
+  ovRow.append(ovDraft, ovCopy);
+  overallSection.append(ovRow);
   wrap.append(overallSection);
 
   /* ── EFATO follow-up ── */
@@ -2740,6 +2858,11 @@ function applyLoadedPayload(payload) {
         state.trainees[n].mt.objectives   = saved.mt.objectives?.length ? saved.mt.objectives : [makeMTObjective()];
         state.trainees[n].mt.overallComment = saved.mt.overallComment || '';
         if (saved.mt.compRows) Object.assign(state.trainees[n].mt.compRows, saved.mt.compRows);
+        state.trainees[n].mt.status = saved.mt.status || null;
+        state.trainees[n].mt.na = !!saved.mt.na;
+        state.trainees[n].mt.selectedComps = Array.isArray(saved.mt.selectedComps)
+          ? saved.mt.selectedComps
+          : Object.keys(state.trainees[n].mt.compRows).filter(k => { const r = state.trainees[n].mt.compRows[k]; return r && (r.comment || r.rootCause); });
         if (saved.mt.efato) Object.assign(state.trainees[n].mt.efato, saved.mt.efato);
       }
       // SBT / ISI tab: reset first so older reports (no sbt) don't inherit the previous session's entries
